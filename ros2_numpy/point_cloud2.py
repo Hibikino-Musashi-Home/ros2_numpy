@@ -42,7 +42,9 @@ import sys
 from .registry import converts_from_numpy, converts_to_numpy
 
 import array
+from typing import List
 import numpy as np
+from numpy.lib import recfunctions as rfn
 from sensor_msgs.msg import PointCloud2, PointField
 
 # prefix to the names of dummy fields we add to get byte alignment
@@ -61,26 +63,40 @@ type_mappings = [(PointField.INT8, np.dtype('int8')),
 pftype_to_nptype = dict(type_mappings)
 nptype_to_pftype = dict((nptype, pftype) for pftype, nptype in type_mappings)
 
+def _get_numpy_type_size(field: PointField) -> int:
+    base_dtype = pftype_to_nptype[field.datatype]
+    if field.count != 1:
+        return base_dtype.itemsize * field.count
+    else:
+        return base_dtype.itemsize
 
 @converts_to_numpy(PointField, plural=True)
-def fields_to_dtype(fields, point_step):
+def fields_to_dtype(fields, point_step, remove_padding=False):
     '''Convert a list of PointFields to a numpy record datatype.
     '''
     offset = 0
     np_dtype_list = []
     for f in fields:
+        #  skip dummy padding
+        if remove_padding and f.name.startswith(DUMMY_FIELD_PREFIX):
+            offset += _get_numpy_type_size(f)
+            continue
+
+        # fill in padding between fields
         while offset < f.offset:
             # might be extra padding between fields
             np_dtype_list.append(
                 ('%s%d' % (DUMMY_FIELD_PREFIX, offset), np.uint8))
             offset += 1
 
+        # add actual field
         dtype = pftype_to_nptype[f.datatype]
         if f.count != 1:
             dtype = np.dtype((dtype, f.count))
 
         np_dtype_list.append((f.name, dtype))
-        offset += pftype_to_nptype[f.datatype].itemsize * f.count
+        #offset += pftype_to_nptype[f.datatype].itemsize * f.count
+        offset += _get_numpy_type_size(f)
 
     # might be extra padding between points
     while offset < point_step:
@@ -91,11 +107,13 @@ def fields_to_dtype(fields, point_step):
 
 
 @converts_from_numpy(PointField, plural=True)
-def dtype_to_fields(dtype):
+def dtype_to_fields(dtype, remove_padding=False):
     '''Convert a numpy record datatype into a list of PointFields.
     '''
     fields = []
     for field_name in dtype.names:
+        if remove_padding and field_name.startswith(DUMMY_FIELD_PREFIX):
+            continue
         np_field_type, field_offset = dtype.fields[field_name]
         pf = PointField()
         pf.name = field_name
@@ -112,7 +130,7 @@ def dtype_to_fields(dtype):
     return fields
 
 @converts_to_numpy(PointCloud2)
-def pointcloud2_to_array(cloud_msg, squeeze=True):
+def pointcloud2_to_array(cloud_msg, squeeze=True, remove_padding=False):
     ''' Converts a rospy PointCloud2 message to a numpy recordarray
 
     Reshapes the returned array to have shape (height, width), even if the
@@ -122,15 +140,16 @@ def pointcloud2_to_array(cloud_msg, squeeze=True):
     speed... especially for large point clouds, this will be <much> faster.
     '''
     # construct a numpy record type equivalent to the point type of this cloud
-    dtype_list = fields_to_dtype(cloud_msg.fields, cloud_msg.point_step)
+    dtype_list = fields_to_dtype(cloud_msg.fields, cloud_msg.point_step, remove_padding=remove_padding)
 
     # parse the cloud into an array
     cloud_arr = np.frombuffer(cloud_msg.data, dtype_list)
 
-    # remove the dummy fields that were added
-    cloud_arr = cloud_arr[
-        [fname for fname, _type in dtype_list if not (
-            fname[:len(DUMMY_FIELD_PREFIX)] == DUMMY_FIELD_PREFIX)]]
+    # remove dummy fields (padding) if requested
+    if remove_padding:
+        field_names = [fname for fname in cloud_arr.dtype.names if not fname.startswith(DUMMY_FIELD_PREFIX)]
+        cloud_arr = cloud_arr[field_names]
+        cloud_arr = rfn.repack_fields(cloud_arr)
 
     if squeeze and cloud_msg.height == 1:
         return np.reshape(cloud_arr, (cloud_msg.width,))
