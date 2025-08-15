@@ -73,6 +73,8 @@ def _get_numpy_type_size(field: PointField) -> int:
 @converts_to_numpy(PointField, plural=True)
 def fields_to_dtype(fields, point_step, remove_padding=False):
     '''Convert a list of PointFields to a numpy record datatype.
+       remove_padding False (default) -> ('x', 'y', 'z', '__12', '__13', '__14', '__15', 'rgb', '__20', '__21', '__22', '__23', '__24', '__25', '__26', '__27', '__28', '__29', '__30', '__31')
+       remove_padding True -> ('x', 'y', 'z', 'rgb')
     '''
     offset = 0
     np_dtype_list = []
